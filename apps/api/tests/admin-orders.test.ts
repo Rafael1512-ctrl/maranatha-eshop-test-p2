@@ -71,12 +71,15 @@ describe("POST /api/admin/orders/:id/approve", () => {
     const p = products[0]!;
     const orderId = await insertOrder(p.id, 2, "Kaos Test", 85000);
 
-    const res = await app.request(`/api/admin/orders/${orderId}/approve`, {
-      method: "POST",
-      headers: { cookie },
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { status: string };
+    const approveRes = await app.request(
+      `/api/admin/orders/${orderId}/approve`,
+      {
+        method: "POST",
+        headers: { cookie },
+      },
+    );
+    expect(approveRes.status).toBe(200);
+    const body = (await approveRes.json()) as { status: string };
     expect(body.status).toBe("paid");
 
     const [[order]] = await pool.query<[{ status: string; paid_at: Date | null }[]]>(
@@ -202,5 +205,46 @@ describe("GET /api/admin/orders", () => {
       expect(typeof o.customerEmail).toBe("string");
       expect(typeof o.customerPhone).toBe("string");
     }
+  });
+});
+
+describe("GET /api/admin/orders/:id", () => {
+  test("detail includes createdAt/paidAt", async () => {
+    const app = buildApp({ pool, env });
+    const [products] = await pool.query<ProductRow[]>(
+      "SELECT id, stock FROM products LIMIT 1",
+    );
+    const orderId = await insertOrder(
+      products[0]!.id,
+      1,
+      "Kaos Test",
+      85000,
+    );
+
+    const approveRes = await app.request(
+      `/api/admin/orders/${orderId}/approve`,
+      {
+        method: "POST",
+        headers: { cookie },
+      },
+    );
+    expect(approveRes.status).toBe(200);
+
+    const res = await app.request(`/api/admin/orders/${orderId}`, {
+      headers: { cookie },
+    });
+    expect(res.status).toBe(200);
+
+    const body = (await res.json()) as {
+      createdAt: string;
+      paidAt: string | null;
+    };
+
+    expect(body.createdAt).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+    );
+    expect(body.paidAt).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+    );
   });
 });

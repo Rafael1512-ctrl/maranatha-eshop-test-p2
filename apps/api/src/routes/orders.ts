@@ -4,9 +4,9 @@ import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import * as schema from "../db/schema";
 import type { AppDeps } from "./products";
-import { generateOrderCode } from "../lib/order-code";
 import { memberIdFromCookie } from "../lib/member-session";
 import { createOrderSchema } from "shared";
+import { generateOrderCode } from "../lib/order-code";
 
 type OrderItem = { productName: string; unitPrice: number; qty: number; lineTotal: number };
 
@@ -65,7 +65,7 @@ export function orderRoutes(deps: AppDeps): Hono {
         const [result] = await db
           .insert(schema.orders)
           .values({
-            code: generateOrderCode(),
+            code: (deps.orderCodeGenerator ?? generateOrderCode)(),
             memberId: memberId ?? null,
             customerName: input.customerName,
             customerEmail: input.customerEmail,
@@ -94,6 +94,7 @@ export function orderRoutes(deps: AppDeps): Hono {
       } catch (e) {
         const msg = String(e);
         if (msg.includes("ER_DUP_ENTRY") && attempt < 2) continue; // kode tabrakan, coba lagi
+        if (isDuplicateEntryError(e) && attempt < 2) continue;
         throw e;
       }
     }
@@ -139,4 +140,10 @@ export function orderRoutes(deps: AppDeps): Hono {
   });
 
   return routes;
+}
+
+function isDuplicateEntryError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  if ("code" in error && error.code === "ER_DUP_ENTRY") return true;
+  return "cause" in error && isDuplicateEntryError(error.cause);
 }

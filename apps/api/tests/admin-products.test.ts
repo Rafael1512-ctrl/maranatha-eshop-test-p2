@@ -102,44 +102,66 @@ describe("admin products CRUD", () => {
 
   test("patch price/stock/isActive; unknown id -> 404", async () => {
     const app = buildApp({ pool, env, uploads: createS3Presigner(env) });
-    const created = (await (
-      await app.request("/api/admin/products", {
-        method: "POST",
-        headers: { "content-type": "application/json", cookie },
-        body: JSON.stringify({
-          name: `Produk Patch ${crypto.randomUUID().slice(0, 8)}`,
-          description: "x",
-          price: 1000,
-          stock: 1,
-          imageUrl: "https://images.unsplash.com/photo-patch?w=800",
-        }),
-      })
-    ).json()) as { id: number };
+
+    const createRes = await app.request("/api/admin/products", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        name: `Produk Patch ${crypto.randomUUID().slice(0, 8)}`,
+        description: "Produk untuk pengujian update",
+        price: 1000,
+        stock: 1,
+        imageUrl: "https://images.unsplash.com/photo-patch?w=800",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+
+    const created = (await createRes.json()) as { id: number };
     const id = created.id;
 
-    const res = await app.request(`/api/admin/products/${id}`, {
+    const updateRes = await app.request(`/api/admin/products/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ price: 88000, stock: 3, isActive: false }),
+      body: JSON.stringify({ price: 88000, stock: 3, isActive: true }),
     });
-    expect(res.status).toBe(200);
-    const [[row]] = await pool.query<[{ price: number; stock: number; is_active: number }[]]>(
-      "SELECT price, stock, is_active FROM products WHERE id = ?",
-      [id]
-    );
+    expect(updateRes.status).toBe(200);
+
+    const [[row]] = await pool.query<
+      [{ price: number; stock: number; is_active: number }[]]
+    >("SELECT price, stock, is_active FROM products WHERE id = ?", [id]);
+
     expect(row!.price).toBe(88000);
     expect(row!.stock).toBe(3);
-    expect(row!.is_active).toBe(0);
+    expect(row!.is_active).toBe(1);
 
-    // inaktif hilang dari publik tapi masih di admin
     const publicList = (await (await app.request("/api/products")).json()) as {
-      items: { id: number }[];
+      items: { id: number; price: number; stock: number; isActive: boolean }[];
     };
-    expect(publicList.items.some((p) => p.id === id)).toBe(false);
+    const updatedProduct = publicList.items.find((product) => product.id === id);
+    expect(updatedProduct).toMatchObject({
+      price: 88000,
+      stock: 3,
+      isActive: true,
+    });
+
+    const archiveRes = await app.request(`/api/admin/products/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ isActive: false }),
+    });
+    expect(archiveRes.status).toBe(200);
+
+    const archivedPublicList = (await (
+      await app.request("/api/products")
+    ).json()) as { items: { id: number }[] };
+    expect(archivedPublicList.items.some((product) => product.id === id)).toBe(
+      false,
+    );
+
     const adminList = (await (
       await app.request("/api/admin/products", { headers: { cookie } })
     ).json()) as { items: { id: number }[] };
-    expect(adminList.items.some((p) => p.id === id)).toBe(true);
+    expect(adminList.items.some((product) => product.id === id)).toBe(true);
 
     const res404 = await app.request("/api/admin/products/99999", {
       method: "PATCH",

@@ -100,8 +100,33 @@ describe("POST /api/orders", () => {
     // data sensitif tidak bocor di endpoint publik
     expect(order.customerEmail).toBeUndefined();
     expect(order.customerPhone).toBeUndefined();
+    expect(order.createdAt).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+    );
+    expect(order.paidAt).toBeNull();
   });
 
+  test("guest order leaves member_id null", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+
+    const res = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: products[0]!.id, qty: 1 }],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+
+    const [rows] = await pool.query<{ member_id: number | null }[]>(
+      "SELECT member_id FROM orders ORDER BY id DESC LIMIT 1"
+    );
+    expect(rows[0]!.member_id).toBeNull();
+  });
   test("member session links order to member", async () => {
     const demoId = await resetToSeed();
     const app = buildApp({ pool, env });
@@ -196,5 +221,103 @@ describe("POST /api/orders", () => {
     const app = buildApp({ pool, env });
     const res = await app.request("/api/orders/ORD-UNKNOWNX");
     expect(res.status).toBe(404);
+  });
+
+  test("qty 99 diterima", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env });
+    const product = (await getProducts())[0]!;
+
+    // Stok seed lebih kecil dari 99; checkout hanya memeriksa stok, tidak menguranginya.
+    await pool.query("UPDATE products SET stock = 99 WHERE id = ?", [product.id]);
+
+    const res = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: product.id, qty: 99 }],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+  });
+
+  test("qty 100 ditolak dengan VALIDATION", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env });
+    const product = (await getProducts())[0]!;
+
+    const res = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: product.id, qty: 100 }],
+      }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "VALIDATION" });
+  });
+
+  test("productId nol atau negatif ditolak dengan VALIDATION", async () => {
+    const app = buildApp({ pool, env });
+
+    for (const productId of [0, -1]) {
+      const res = await app.request("/api/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...validCustomer,
+          items: [{ productId, qty: 1 }],
+        }),
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "VALIDATION" });
+    }
+  });
+
+  test("kode duplikat dicoba ulang dengan kode baru", async () => {
+    await resetToSeed();
+
+    await pool.query(
+      "INSERT INTO orders (code, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, total, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [
+        "ORD-AAAA2222",
+        "Budi",
+        "budi@example.com",
+        "081234567890",
+        "Jl. Melati No. 10, Bandung",
+        100,
+        0,
+        100,
+        "pending",
+      ],
+    );
+
+    const products = await getProducts();
+    const generatedCodes = ["ORD-AAAA2222", "ORD-BBBB2222"];
+    let generatorCalls = 0;
+
+    const app = buildApp({
+      pool,
+      env,
+      orderCodeGenerator: () => generatedCodes[generatorCalls++]!,
+    });
+
+    const res = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: products[0]!.id, qty: 1 }],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ code: "ORD-BBBB2222" });
+    expect(generatorCalls).toBe(2);
   });
 });
