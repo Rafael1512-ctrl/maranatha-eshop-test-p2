@@ -5,6 +5,7 @@ import { setupTestDb, getTestPool, teardownTestDb, resetToSeed } from "./setup";
 import { buildApp } from "../src/app";
 import { memberToken, MEMBER_COOKIE } from "../src/lib/member-session";
 import type { Env } from "../src/env";
+import type { RowDataPacket } from "mysql2";
 
 let pool: ReturnType<typeof getTestPool>;
 
@@ -31,7 +32,13 @@ const env: Env = {
   awsSecretAccessKey: "test",
 };
 
-type ProductRow = { id: number; name: string; price: number; stock: number; is_active: number };
+type ProductRow = RowDataPacket & {
+  id: number;
+  name: string;
+  price: number;
+  stock: number;
+  is_active: number;
+};
 
 async function getProducts(): Promise<ProductRow[]> {
   const [rows] = await pool.query<ProductRow[]>(
@@ -78,8 +85,19 @@ describe("POST /api/orders", () => {
       subtotal: number;
       shippingFee: number;
       total: number;
-      items: { productName: string; unitPrice: number; qty: number; lineTotal: number }[];
-      payment: { bankName: string; accountNumber: string; accountHolder: string };
+      createdAt: string;
+      paidAt: string | null;
+      items: {
+        productName: string;
+        unitPrice: number;
+        qty: number;
+        lineTotal: number;
+      }[];
+      payment: {
+        bankName: string;
+        accountNumber: string;
+        accountHolder: string;
+      };
       customerEmail?: string;
       customerPhone?: string;
     };
@@ -122,9 +140,9 @@ describe("POST /api/orders", () => {
 
     expect(res.status).toBe(201);
 
-    const [rows] = await pool.query<{ member_id: number | null }[]>(
-      "SELECT member_id FROM orders ORDER BY id DESC LIMIT 1"
-    );
+    const [rows] = await pool.query<
+      (RowDataPacket & { member_id: number | null })[]
+    >("SELECT member_id FROM orders ORDER BY id DESC LIMIT 1");
     expect(rows[0]!.member_id).toBeNull();
   });
   test("member session links order to member", async () => {
@@ -143,9 +161,9 @@ describe("POST /api/orders", () => {
       }),
     });
     expect(res.status).toBe(201);
-    const [rows] = await pool.query<{ member_id: number | null }[]>(
-      "SELECT member_id FROM orders ORDER BY id DESC LIMIT 1"
-    );
+    const [rows] = await pool.query<
+      (RowDataPacket & { member_id: number | null })[]
+    >("SELECT member_id FROM orders ORDER BY id DESC LIMIT 1");
     expect(rows[0]!.member_id).toBe(demoId);
   });
 

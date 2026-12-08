@@ -4,6 +4,7 @@ import { buildApp } from "../src/app";
 import { adminToken, ADMIN_COOKIE } from "../src/lib/auth";
 import { createS3Presigner, type UploadPresigner } from "../src/lib/s3";
 import type { Env } from "../src/env";
+import type { RowDataPacket } from "mysql2";
 
 let pool: ReturnType<typeof getTestPool>;
 
@@ -127,7 +128,7 @@ describe("admin products CRUD", () => {
     expect(updateRes.status).toBe(200);
 
     const [[row]] = await pool.query<
-      [{ price: number; stock: number; is_active: number }[]]
+      (RowDataPacket & { price: number; stock: number; is_active: number })[]
     >("SELECT price, stock, is_active FROM products WHERE id = ?", [id]);
 
     expect(row!.price).toBe(88000);

@@ -3,6 +3,7 @@ import { setupTestDb, getTestPool, teardownTestDb } from "./setup";
 import { buildApp } from "../src/app";
 import { adminToken, ADMIN_COOKIE } from "../src/lib/auth";
 import type { Env } from "../src/env";
+import type { RowDataPacket } from "mysql2";
 
 let pool: ReturnType<typeof getTestPool>;
 
@@ -31,19 +32,30 @@ const env: Env = {
 
 const cookie = `${ADMIN_COOKIE}=${adminToken(env.adminSessionSecret)}`;
 
-type ProductRow = { id: number; stock: number };
+type ProductRow = RowDataPacket & { id: number; stock: number };
+type StockRow = RowDataPacket & { stock: number };
+type OrderStatusRow = RowDataPacket & {
+  status: string;
+  paid_at: Date | null;
+};
+type StatusRow = RowDataPacket & { status: string };
 
-async function insertOrder(productId: number, qty: number, productName: string, unitPrice: number): Promise<number> {
+async function insertOrder(
+  productId: number,
+  qty: number,
+  productName: string,
+  unitPrice: number,
+): Promise<number> {
   const subtotal = unitPrice * qty;
   const code = `ORD-${crypto.randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
   const [order] = await pool.query(
     "INSERT INTO orders (code, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, total, status) VALUES (?, 'Budi', 'budi@x.co', '08123', 'Jl Test 1', ?, ?, ?, 'pending')",
-    [code, subtotal, env.shippingFlatFee, subtotal + env.shippingFlatFee]
+    [code, subtotal, env.shippingFlatFee, subtotal + env.shippingFlatFee],
   );
   const orderId = (order as { insertId: number }).insertId;
   await pool.query(
     "INSERT INTO order_items (order_id, product_id, product_name, unit_price, qty, line_total) VALUES (?, ?, ?, ?, ?, ?)",
-    [orderId, productId, productName, unitPrice, qty, subtotal]
+    [orderId, productId, productName, unitPrice, qty, subtotal],
   );
   return orderId;
 }
@@ -67,7 +79,9 @@ describe("admin orders (auth guard)", () => {
 describe("POST /api/admin/orders/:id/approve", () => {
   test("approve pending -> paid, paidAt set, stock decremented", async () => {
     const app = buildApp({ pool, env });
-    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const [products] = await pool.query<ProductRow[]>(
+      "SELECT id, stock FROM products LIMIT 1",
+    );
     const p = products[0]!;
     const orderId = await insertOrder(p.id, 2, "Kaos Test", 85000);
 
@@ -82,32 +96,34 @@ describe("POST /api/admin/orders/:id/approve", () => {
     const body = (await approveRes.json()) as { status: string };
     expect(body.status).toBe("paid");
 
-    const [[order]] = await pool.query<[{ status: string; paid_at: Date | null }[]]>(
+    const [[order]] = await pool.query<OrderStatusRow[]>(
       "SELECT status, paid_at FROM orders WHERE id = ?",
-      [orderId]
+      [orderId],
     );
     expect(order!.status).toBe("paid");
     expect(order!.paid_at).not.toBeNull();
 
-    const [[after]] = await pool.query<[{ stock: number }[]]>(
+    const [[after]] = await pool.query<StockRow[]>(
       "SELECT stock FROM products WHERE id = ?",
-      [p.id]
+      [p.id],
     );
     expect(after!.stock).toBe(p.stock - 2);
   });
 
   test("second approve -> 409 INVALID_STATE, stock unchanged", async () => {
     const app = buildApp({ pool, env });
-    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const [products] = await pool.query<ProductRow[]>(
+      "SELECT id, stock FROM products LIMIT 1",
+    );
     const p = products[0]!;
     const orderId = await insertOrder(p.id, 1, "Kaos Test", 85000);
     await app.request(`/api/admin/orders/${orderId}/approve`, {
       method: "POST",
       headers: { cookie },
     });
-    const [[before]] = await pool.query<[{ stock: number }[]]>(
+    const [[before]] = await pool.query<StockRow[]>(
       "SELECT stock FROM products WHERE id = ?",
-      [p.id]
+      [p.id],
     );
 
     const res2 = await app.request(`/api/admin/orders/${orderId}/approve`, {
@@ -118,16 +134,18 @@ describe("POST /api/admin/orders/:id/approve", () => {
     const body = (await res2.json()) as { error: string };
     expect(body.error).toBe("INVALID_STATE");
 
-    const [[after]] = await pool.query<[{ stock: number }[]]>(
+    const [[after]] = await pool.query<StockRow[]>(
       "SELECT stock FROM products WHERE id = ?",
-      [p.id]
+      [p.id],
     );
     expect(after!.stock).toBe(before!.stock);
   });
 
   test("approve when stock insufficient -> 409 OUT_OF_STOCK, stays pending", async () => {
     const app = buildApp({ pool, env });
-    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const [products] = await pool.query<ProductRow[]>(
+      "SELECT id, stock FROM products LIMIT 1",
+    );
     const p = products[0]!;
     const orderId = await insertOrder(p.id, p.stock + 5, "Kaos Test", 85000);
 
@@ -139,9 +157,9 @@ describe("POST /api/admin/orders/:id/approve", () => {
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe("OUT_OF_STOCK");
 
-    const [[order]] = await pool.query<[{ status: string }[]]>(
+    const [[order]] = await pool.query<StatusRow[]>(
       "SELECT status FROM orders WHERE id = ?",
-      [orderId]
+      [orderId],
     );
     expect(order!.status).toBe("pending");
   });
@@ -159,7 +177,9 @@ describe("POST /api/admin/orders/:id/approve", () => {
 describe("POST /api/admin/orders/:id/cancel", () => {
   test("cancel pending -> cancelled", async () => {
     const app = buildApp({ pool, env });
-    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const [products] = await pool.query<ProductRow[]>(
+      "SELECT id, stock FROM products LIMIT 1",
+    );
     const orderId = await insertOrder(products[0]!.id, 1, "Kaos Test", 85000);
     const res = await app.request(`/api/admin/orders/${orderId}/cancel`, {
       method: "POST",
@@ -172,7 +192,9 @@ describe("POST /api/admin/orders/:id/cancel", () => {
 
   test("cancel paid -> 409 INVALID_STATE", async () => {
     const app = buildApp({ pool, env });
-    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const [products] = await pool.query<ProductRow[]>(
+      "SELECT id, stock FROM products LIMIT 1",
+    );
     const orderId = await insertOrder(products[0]!.id, 1, "Kaos Test", 85000);
     await app.request(`/api/admin/orders/${orderId}/approve`, {
       method: "POST",
@@ -189,7 +211,9 @@ describe("POST /api/admin/orders/:id/cancel", () => {
 describe("GET /api/admin/orders", () => {
   test("list includes email/phone, filter by status", async () => {
     const app = buildApp({ pool, env });
-    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const [products] = await pool.query<ProductRow[]>(
+      "SELECT id, stock FROM products LIMIT 1",
+    );
     await insertOrder(products[0]!.id, 1, "Kaos Test", 85000);
 
     const res = await app.request("/api/admin/orders?status=pending", {
@@ -197,7 +221,11 @@ describe("GET /api/admin/orders", () => {
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      items: { customerEmail: string; customerPhone: string; status: string }[];
+      items: {
+        customerEmail: string;
+        customerPhone: string;
+        status: string;
+      }[];
     };
     expect(body.items.length).toBeGreaterThan(0);
     for (const o of body.items) {
