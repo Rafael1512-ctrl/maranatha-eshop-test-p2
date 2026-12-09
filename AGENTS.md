@@ -13,12 +13,13 @@ docker compose --profile dev up -d minio minio-init # MinIO only if touching upl
 bun run db:migrate && bun run db:seed              # from repo root
 bun run dev                                        # api :8787 + web :5173 (Vite proxies /api)
 cd apps/api && bun test                            # preferred; see Testing & QA
+bun run typecheck                                  # API TypeScript check
+cd apps/web && bun run --bun svelte-check --tsconfig ./tsconfig.json
 bun run build                                      # build all workspaces (shared has none)
-bun run check --filter web                         # svelte-check — the repo's only typecheck
 scripts/smoke.sh http://localhost:5173             # E2E: order → admin approve → paid
 ```
 
-There is no root lint script and no tsc emit step — Bun executes TS directly; API/shared code is typechecked only by editors/IDE (both extend `tsconfig.base.json`: strict + `noUncheckedIndexedAccess`). Only `apps/web` has a `check` script (`svelte-check`).
+There is no root lint script or TypeScript emit step. The root `typecheck` script checks API TypeScript; `svelte-check` checks the web app. GitHub Actions runs API typecheck/tests, web check, and Playwright E2E.
 
 ## Architecture & Data Flow
 
@@ -92,11 +93,11 @@ browser ──/api/*──▶ SvelteKit (Vite dev proxy or hooks.server.ts rever
 - **Bun is the required runtime** (`engines.bun >=1.1`), for dev, tests, and Docker (`oven/bun:1`); SvelteKit uses adapter-bun (SSR server `apps/web/build/index.js`).
 - **Single package manager**: Bun only; keep `bun.lock` committed (Docker installs use `--frozen-lockfile`).
 - `apps/web/.npmrc` has `engine-strict=true`. Dockerfiles copy `package.json` files + `bun.lock` before installing, then copy sources — preserve that layer order.
-- No CI config in repo; verification is local tests + `scripts/smoke.sh`.
+- `.github/workflows/ci.yml` — GitHub Actions for API typecheck/tests, web check, and Playwright E2E.
 
 ## Testing & QA
 
-- Framework: `bun:test` (`apps/api/tests/`, ~8 files); run `cd apps/api && bun test`. The root `bun run test` runs `bun test apps/api/tests` but `runMigrations()` resolves `./drizzle` from cwd, so **run tests from `apps/api`** to avoid a missing-migrations failure.
-- Tests hit **real MySQL** (`mysql-test` container, DSN hardcoded `mysql://root:root@localhost:3308/maranatha_test` in `tests/setup.ts`): full migrations + seed on `beforeAll`, `resetToSeed()` (`DELETE` + re-seed) between state-sensitive cases. No coverage tooling, no Playwright/E2E in-repo (only `scripts/smoke.sh`).
-- Pattern: `buildApp({...}).request(path, init)` — add new API tests this way, asserting exact `{ error: "CODE" }` bodies and cookie behavior.
-- Run `bun run check --filter web` (svelte-check) after touching web code; no equivalent exists for API — rely on editor diagnostics or `tsc --noEmit -p apps/api` if needed.
+- Detailed test map, prerequisites, commands, patterns, error contracts, and troubleshooting are documented in [docs/testing.md](docs/testing.md).
+- API tests use `bun:test`; unit tests are in `apps/api/tests/unit/`, while integration tests use real MySQL on port `3308`. Run `bun test` from `apps/api` because migration paths are relative to the current working directory.
+- Run `bun run typecheck` from the repository root for the API TypeScript check. For web changes, run `bun run --bun svelte-kit sync` and `bun run --bun svelte-check --tsconfig ./tsconfig.json` from `apps/web`.
+- Playwright E2E tests are in `apps/web/e2e/`; the Playwright config starts Vite, while the API and its database must already be running.
